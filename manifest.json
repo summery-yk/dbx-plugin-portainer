@@ -1,10 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/t8y2/dbx/plugin-sdk-v1/plugins/manifest.schema.json",
   "manifest_version": 1,
-  "id": "io.github.dbxplugins.portainer",
+  "id": "io.github.summery-yk.portainer",
   "name": "Portainer",
   "version": "0.1.0",
-  "publisher": "dbxplugins",
+  "publisher": "summery-yk",
   "description": "Browse Portainer environments and database containers, and read container logs from DBX.",
   "icon": "assets/plugin.svg",
   "engines": {
@@ -24,12 +24,12 @@
   "contributions": [
     {
       "type": "connection-provider",
-      "id": "io.github.dbxplugins.portainer.connection",
+      "id": "io.github.summery-yk.portainer.connection",
       "label": "Portainer",
       "icon": "assets/connection.svg",
       "database_type": "portainer",
       "description": "Connect to a Portainer instance and browse its environments.",
-      "workbench": "io.github.dbxplugins.portainer.workbench",
+      "workbench": "io.github.summery-yk.portainer.workbench",
       "capabilities": ["test", "connect", "disconnect"],
       "fields": [
         {
@@ -86,14 +86,14 @@
     },
     {
       "type": "workbench",
-      "id": "io.github.dbxplugins.portainer.workbench",
+      "id": "io.github.summery-yk.portainer.workbench",
       "label": "Portainer",
       "description": "Browse environments, containers, ports and logs.",
       "icon": "assets/plugin.svg"
     },
     {
       "type": "context-menu",
-      "id": "io.github.dbxplugins.portainer.open-workbench",
+      "id": "io.github.summery-yk.portainer.open-workbench",
       "label": "Open Portainer workbench",
       "menu": "connection",
       "icon": "assets/plugin.svg"
@@ -104,7 +104,7 @@
       "name": "Portainer",
       "description": "在 DBX 中浏览 Portainer 环境与数据库容器，并查看容器日志。",
       "contributions": {
-        "io.github.dbxplugins.portainer.connection": {
+        "io.github.summery-yk.portainer.connection": {
           "label": "Portainer",
           "description": "连接一个 Portainer 实例并浏览它的环境。",
           "fields": {
@@ -116,11 +116,11 @@
             "tls_verify": { "label": "校验 TLS 证书" }
           }
         },
-        "io.github.dbxplugins.portainer.workbench": {
+        "io.github.summery-yk.portainer.workbench": {
           "label": "Portainer 工作台",
           "description": "浏览环境、容器、端口映射与日志。"
         },
-        "io.github.dbxplugins.portainer.open-workbench": {
+        "io.github.summery-yk.portainer.open-workbench": {
           "label": "打开 Portainer 工作台"
         }
       }

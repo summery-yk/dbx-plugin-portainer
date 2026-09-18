@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	pluginID        = "io.github.dbxplugins.portainer"
+	pluginID        = "io.github.summery-yk.portainer"
 	pluginVersion   = "0.1.0"
 	requestTimeout  = 25 * time.Second
 	maxResponseBody = 8 << 20

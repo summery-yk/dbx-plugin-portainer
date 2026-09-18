@@ -1,4 +1,4 @@
-module github.com/dbxplugins/dbx-plugin-portainer/backend
+module github.com/summery-yk/dbx-plugin-portainer/backend
 
 go 1.22
 
