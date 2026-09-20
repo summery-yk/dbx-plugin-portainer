@@ -21,12 +21,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/summery-yk/dbx-plugin-portainer/backend/mcp"
 	dbxpluginsdk "github.com/t8y2/dbx/plugins/sdk/go/dbx-plugin-sdk"
 )
 
 const (
 	pluginID        = "io.github.summery-yk.portainer"
-	pluginVersion   = "0.1.0"
+	pluginVersion   = "0.2.0"
 	requestTimeout  = 25 * time.Second
 	maxResponseBody = 8 << 20
 	maxLogBytes     = 512 << 10
@@ -45,6 +46,8 @@ type session struct {
 type plugin struct {
 	mutex    sync.RWMutex
 	sessions map[string]*session
+	// tools is the MCP surface exposed to AI clients through DBX.
+	tools *mcp.Registry
 }
 
 func main() {
@@ -53,7 +56,9 @@ func main() {
 		Version:      pluginVersion,
 		Capabilities: []string{"connections", "portainer.read"},
 	}
-	server := dbxpluginsdk.NewServer(metadata, &plugin{sessions: map[string]*session{}})
+	instance := &plugin{sessions: map[string]*session{}, tools: mcp.NewRegistry()}
+	instance.registerMCPTools(instance.tools)
+	server := dbxpluginsdk.NewServer(metadata, instance)
 	if err := server.Serve(); err != nil {
 		log.Fatal(err)
 	}
@@ -69,6 +74,10 @@ func (p *plugin) Handle(_ dbxpluginsdk.RequestContext, method string, params jso
 		return p.handleConnect(values)
 	case "connection/disconnect":
 		return p.handleDisconnect(values)
+	case "mcp/tools":
+		return p.tools.List(), nil
+	case "mcp/call":
+		return mcp.CallAndWrap(p.tools, toStr(values["tool"]), values), nil
 	case "portainer/sessions":
 		return p.handleSessions()
 	case "portainer/endpoints":

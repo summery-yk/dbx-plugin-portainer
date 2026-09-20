@@ -108,7 +108,9 @@ manifest.json               插件清单（connection-provider / workbench / con
 dbx-plugin.toml             打包配置
 assets/                     图标
 ui/                         沙箱工作台（原生 HTML/CSS/JS，无构建步骤）
-backend/main.go             Sidecar 全部逻辑
+backend/main.go             Sidecar 全部逻辑（连接、环境、容器、日志、统计）
+backend/mcptools.go         暴露给 AI 客户端的 MCP 工具定义
+backend/mcp/                通用 MCP 支撑包（零依赖，可复用到其他插件）
 backend/third_party/        DBX 官方 Go SDK 本地副本（Apache-2.0）
 tools/verify-manifest.mjs  清单与包结构校验，CI 使用
 docs/screenshots/          界面截图
@@ -140,6 +142,51 @@ Sidecar 暴露的方法：
 | `portainer/stats` | 单次资源采样 |
 | `portainer/logs` | 容器日志（支持 tail / since / range） |
 
+## MCP 工具（AI 集成）
+
+插件实现了 DBX 的插件 MCP 协议（`mcp/tools` 发现、`mcp/call` 执行），向 AI 客户端提供 9 个只读工具：
+
+| 工具 | 用途 |
+| --- | --- |
+| `portainer_overview` | 环境概览：容器 / 堆栈 / 数据库数量、运行中与不健康计数、数据库引擎分布 |
+| `portainer_list_environments` | 列出环境（endpoint），返回 id、名称、在线状态与主机 |
+| `portainer_list_stacks` | 列出 Compose 堆栈及其运行数 / 服务数 / 健康状态 |
+| `portainer_list_containers` | 列容器，支持按堆栈、状态、名称、镜像、服务名过滤，可只看数据库容器 |
+| `portainer_find_containers` | 按名称模糊查找容器，便于后续 inspect 或读日志 |
+| `portainer_find_databases` | 找出数据库容器并推导可直接建连的 host / port / 类型 |
+| `portainer_inspect_container` | 容器详情：镜像、状态、重启策略、端口、挂载、网络、环境变量名 |
+| `portainer_container_logs` | 读日志，支持时间范围、行数、时间戳与关键字过滤 |
+| `portainer_container_stats` | 资源采样：CPU、内存、网络 I/O、块设备 I/O、进程数 |
+
+使用要点：
+
+- 容器参数可传**名称或 ID**；模糊匹配命中多个时会报错并列出候选，不会猜。
+- 所有工具都有默认值，只传必填参数即可调用。
+- 结果有体积上限，超限会截断并给出缩小范围的提示。
+- 工具的凭据由宿主补齐（`mcp/call` 的 `lifecycle` 载荷），不需要在工具参数里传令牌。
+
+### 宿主支持现状
+
+DBX 侧这条链路是分层的：sidecar 协议（`mcp/tools` / `mcp/call`）已定义，`LocalBackend`（`crates/dbx-mcp/src/backend.rs`）已实现发现与调用，桌面桥提供 `POST /call-plugin-tool`，但 **MCP Server 的 `tools/list` 尚未并入插件工具**（`crates/dbx-mcp/src/server.rs` 里目前没有任何插件相关代码）。
+
+因此这些工具要等上游把最后一环接通后，才会出现在 AI 客户端的工具列表里。插件侧的实现是前向兼容的——上游一旦支持，本插件无需再次改动。
+
+### 复用这套接入（给其他插件）
+
+`backend/mcp/` 是刻意写成通用的：它不认识 Portainer，只依赖 Go 标准库。把同样的能力搬到另一个 DBX 插件只需要三步：
+
+1. 复制整个 `backend/mcp/` 目录
+2. 新建一个工具文件，用 `mcp.NewRegistry()` 注册工具；处理器可以直接调用插件原有的 sidecar 方法，UI 与 AI 因此共享同一套业务逻辑
+3. 在 sidecar 的 `Handle` 中加两个分支：
+
+```go
+case "mcp/tools":
+    return p.tools.List(), nil
+case "mcp/call":
+    return mcp.CallAndWrap(p.tools, toStr(values["tool"]), values), nil
+```
+
+`mcp` 包提供的辅助函数：`ObjectSchema` / `Prop` / `PropWithDefault` / `PropEnum` 构造 JSON Schema；`RequireString` / `RequireInt` / `StringArg` / `IntArg` / `BoolArg` / `Clamp` 读取参数；`JSONResult` / `TextResult` / `ErrorResult` 封装结果。
 ## 已知限制
 
 - 只读：不含控制台（exec）与附加（attach）
