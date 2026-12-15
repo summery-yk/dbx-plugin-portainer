@@ -43,10 +43,19 @@ func TestConnectionIDRequiresAgreementBetweenArgumentAndLifecycle(t *testing.T) 
 	if _, err := ConnectionID(Context{Arguments: map[string]any{"connectionId": "conn-2"}, Lifecycle: lifecycle}); err == nil {
 		t.Fatal("ConnectionID allowed a cross-connection mismatch")
 	}
+	if _, err := ConnectionID(Context{Arguments: map[string]any{"connectionId": "  "}, Lifecycle: lifecycle}); err == nil {
+		t.Fatal("ConnectionID accepted an explicitly blank connectionId")
+	}
+	if _, err := ConnectionID(Context{Arguments: map[string]any{"connectionId": ""}}); err == nil {
+		t.Fatal("ConnectionID accepted an explicitly empty connectionId without lifecycle")
+	}
 	if _, err := ConnectionID(Context{}); err == nil {
 		t.Fatal("ConnectionID succeeded without a bound connection")
 	}
 	if _, _, err := LifecycleConnectionID(map[string]any{"connection": "invalid"}); err == nil {
 		t.Fatal("LifecycleConnectionID accepted a non-object connection")
+	}
+	if _, _, err := LifecycleConnectionID(map[string]any{"connection": map[string]any{"id": "  "}}); err == nil {
+		t.Fatal("LifecycleConnectionID accepted an explicitly blank connection id")
 	}
 }

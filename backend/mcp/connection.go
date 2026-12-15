@@ -59,9 +59,13 @@ func WithConnectionIDSchema(schema map[string]any) map[string]any {
 // connectionId into arguments and also supplies the saved connection under
 // lifecycle.connection.id; when both are present they must agree.
 func ConnectionID(ctx Context) (string, error) {
+	rawArgument, argumentKeyPresent := ctx.Arguments[connectionIDArgument]
 	argumentID, argumentPresent, err := StringValue(ctx.Arguments, connectionIDArgument)
 	if err != nil {
 		return "", err
+	}
+	if argumentKeyPresent && rawArgument != nil && !argumentPresent {
+		return "", fmt.Errorf("arguments.%s must be a non-empty string when supplied", connectionIDArgument)
 	}
 	lifecycleID, lifecyclePresent, err := LifecycleConnectionID(ctx.Lifecycle)
 	if err != nil {
@@ -107,7 +111,7 @@ func LifecycleConnectionID(lifecycle map[string]any) (string, bool, error) {
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return "", false, nil
+		return "", false, fmt.Errorf("lifecycle.connection.id must be a non-empty string when supplied")
 	}
 	return id, true, nil
 }
