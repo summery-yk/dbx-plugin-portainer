@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.3.0
+
+- 将插件 MCP 工具从 9 个扩展到 23 个，覆盖服务器信息、环境详情、Portainer 托管堆栈、Docker 引擎资源与 Kubernetes 资源
+- 新增 Manifest `mcp` contribution，启用内置 AI 与外部 `dbx` MCP 工具，并声明 7 个 toolsets 与逐工具 `access: "read"`
+- `backend/mcp/` 升级为可复用的通用工具层：严格参数解析、连接 ID 绑定、只读 annotations 与 MCP 结果封装；插件接入需要 DBX `>=0.6.79`
+- 每次 MCP 调用按宿主最新 `lifecycle` 重建会话，支持 token 轮换、宿主隧道地址变化与连接边界校验
+- 日志工具新增字面搜索、RE2 正则、忽略大小写、上下文行、stdout/stderr、previous、时间范围与 UTF-8 安全字节上限
+- 增加系统、环境快照、Docker images/volumes/networks 与 Kubernetes namespaces/nodes/services/deployments/metrics 只读查询
+- 所有查询保持 GET-only；结果采用白名单脱敏，不返回 Compose 内容、环境变量值、Webhook、Git 凭据、TLS、EdgeKey 与访问策略
+
 ## 0.2.3
 
 - 修复工作台打开或插件进程重建后 `Portainer connection is not established` 错误：启动时通过宿主 `host.reopenConnection` 重新建立 sidecar 会话

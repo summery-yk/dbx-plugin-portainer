@@ -18,6 +18,7 @@ DBX 是一个 20 MB 的跨平台数据库客户端，内置 90+ 种数据库驱�
 - **统计**：Docker 来自 container stats；Kubernetes 来自 metrics API，并结合 resource limits 计算百分比
 - **检查**：镜像、状态、重启策略 / 次数、启动与结束时间、端口映射、挂载、网络、环境变量名；Kubernetes 额外显示 namespace、Pod、容器与节点
 - **日志解码**：正确处理 Docker 的多路复用帧；Kubernetes 日志按纯文本原样读取
+- **AI / MCP**：向 DBX 内置 AI 与外部 `dbx` MCP 服务器提供 23 个只读工具，按 7 个工具集分组，并由 DBX 统一管理授权与连接绑定
 
 ## 截图
 
@@ -134,11 +135,14 @@ Kubernetes 环境以 CCE / k3s / kubeadm 的 Portainer NodePort 为例：若 Ser
 ## 目录结构
 
 ```
-manifest.json               插件清单（connection-provider / workbench / context-menu）
+manifest.json               插件清单（connection-provider / workbench / mcp / context-menu）
 dbx-plugin.toml             打包配置
 assets/                     图标
 ui/                         沙箱工作台（原生 HTML/CSS/JS，无构建步骤）
-backend/main.go             Sidecar 全部逻辑（连接、环境、容器、日志、统计）
+backend/main.go             Sidecar 分发、连接生命周期与工作台方法
+backend/endpoint_routing.go Docker / Kubernetes endpoint 类型与代理路径路由
+backend/logs.go             容器日志读取、过滤、上下文与 UTF-8 安全截断
+backend/readonly_resources.go 系统、环境、Docker 与 Kubernetes 只读资源查询
 backend/mcptools.go         暴露给 AI 客户端的 MCP 工具定义
 backend/mcp/                通用 MCP 支撑包（零依赖，可复用到其他插件）
 backend/third_party/        DBX 官方 Go SDK 本地副本（Apache-2.0）
@@ -173,35 +177,56 @@ Sidecar 暴露的方法：
 | `portainer/inspect` | 容器详情 |
 | `portainer/stats` | 单次资源采样 |
 | `portainer/logs` | 容器日志（支持 tail / since / range） |
+| `mcp/tools` | 按 DBX 插件 MCP 契约列出只读工具 |
+| `mcp/call` | 以宿主绑定的连接和 Secret 调用一个工具 |
 
 ## MCP 工具（AI 集成）
 
-插件实现了 DBX 的插件 MCP 协议（`mcp/tools` 发现、`mcp/call` 执行），向 AI 客户端提供 9 个只读工具：
+插件通过 Manifest 的 `mcp` contribution 声明 23 个只读工具，并按 DBX MCP 设置界面的 7 个 toolsets 分组：
 
-| 工具 | 用途 |
-| --- | --- |
-| `portainer_overview` | 环境概览：容器 / 堆栈或 namespace / 数据库数量、运行中与不健康计数、数据库引擎分布 |
-| `portainer_list_environments` | 列出环境（endpoint），返回 id、名称、类型、在线状态与主机 |
-| `portainer_list_stacks` | 列出 Compose 堆栈或 Kubernetes namespace 及其运行数 / 服务数 / 健康状态 |
-| `portainer_list_containers` | 列 Docker 容器或 Kubernetes Pod 内容器，支持按堆栈/namespace、状态、名称、镜像、服务名过滤，可只看数据库容器 |
-| `portainer_find_containers` | 按名称模糊查找容器，便于后续 inspect 或读日志 |
-| `portainer_find_databases` | 找出数据库容器并推导可直接建连的 host / port / 类型 |
-| `portainer_inspect_container` | 容器详情：镜像、状态、重启策略、端口、挂载、网络、环境变量名 |
-| `portainer_container_logs` | 读日志，支持时间范围、行数、时间戳与关键字过滤 |
-| `portainer_container_stats` | 资源采样：CPU、内存、网络 I/O、块设备 I/O、进程数 |
+| 工具集 | 工具 | 能力与主要参数 |
+| --- | --- | --- |
+| 环境 | `portainer_system_info` | Portainer 版本、平台、Agent 数量等安全服务器元数据 |
+| 环境 | `portainer_list_environments` | 环境列表；支持在线状态与数量限制 |
+| 环境 | `portainer_inspect_environment` | 单个环境的路由类型、平台、在线状态、Agent 与白名单快照 |
+| 环境 | `portainer_overview` | 单个环境的容器组、运行/异常/数据库容器与引擎分布统计 |
+| 堆栈 | `portainer_list_stacks` | 从容器标签或 namespace 聚合出的容器组；支持名称过滤 |
+| 堆栈 | `portainer_list_portainer_stacks` | Portainer 托管堆栈；支持环境、名称、类型、状态过滤 |
+| 堆栈 | `portainer_inspect_portainer_stack` | 单个托管堆栈的安全元数据；不返回 Compose 内容或密钥字段 |
+| 容器 | `portainer_list_containers` | Docker / Kubernetes 容器列表；支持堆栈、状态、名称、镜像、服务和仅数据库过滤 |
+| 容器 | `portainer_find_containers` | 按名称查找容器并给出歧义候选 |
+| 容器 | `portainer_inspect_container` | 镜像、状态、重启策略、端口、挂载、网络与环境变量名 |
+| 日志与统计 | `portainer_container_logs` | tail、range/since、时间戳、previous、stdout/stderr、字面搜索、RE2、忽略大小写、上下文与字节上限 |
+| 日志与统计 | `portainer_container_stats` | 单次 CPU、内存、网络、块设备 I/O、PID 与时间戳采样 |
+| 数据库 | `portainer_find_databases` | 数据库容器识别与 host / port / 引擎 / DBX 类型推导；支持引擎与运行状态过滤 |
+| Docker 资源 | `portainer_docker_info` | Docker 引擎版本、系统、CPU/内存、容器/镜像计数与 Swarm 摘要 |
+| Docker 资源 | `portainer_list_images` | 镜像标签、摘要、悬空状态、大小与使用数量；支持名称和悬空过滤 |
+| Docker 资源 | `portainer_list_volumes` | 卷名称、驱动、作用域、创建时间、标签键与安全使用摘要 |
+| Docker 资源 | `portainer_list_networks` | 网络 ID、名称、驱动、作用域与安全标志 |
+| Kubernetes | `portainer_list_kubernetes_namespaces` | namespace 状态、创建时间、标签键；支持名称与 label selector |
+| Kubernetes | `portainer_list_kubernetes_nodes` | 节点就绪状态、角色、地址、容量、可分配资源与条件 |
+| Kubernetes | `portainer_list_kubernetes_services` | Service 类型、IP、selector、端口与元数据 |
+| Kubernetes | `portainer_list_kubernetes_deployments` | Deployment 副本、镜像、策略、暂停状态与 selector 键 |
+| Kubernetes | `portainer_list_kubernetes_node_metrics` | 从 metrics API 读取节点 CPU / 内存用量 |
+| Kubernetes | `portainer_list_kubernetes_pod_metrics` | 从 metrics API 读取 Pod 与各容器 CPU / 内存用量 |
 
 使用要点：
 
 - 容器参数可传**名称或 ID**；模糊匹配命中多个时会报错并列出候选，不会猜。
-- 所有工具都有默认值，只传必填参数即可调用。
+- 除必要定位参数外均提供有界默认值；`limit`、时间范围与过滤参数可缩小查询。
 - 结果有体积上限，超限会截断并给出缩小范围的提示。
-- 工具的凭据由宿主补齐（`mcp/call` 的 `lifecycle` 载荷），不需要在工具参数里传令牌。
+- 所有 23 个工具都声明 `annotations.readOnlyHint: true`，不会调用 Portainer 写接口。
+- 工具 schema 不包含密码或 API token；DBX 通过 `mcp/call` 的 `lifecycle` 载荷补齐连接配置与 Secret。
+- 每次调用都会按最新 `lifecycle` 重建会话，因此 token 轮换或宿主隧道地址变化可在下一次调用生效。
+- 返回字段采用白名单脱敏；不返回 Compose 内容、环境变量值、Webhook、Git 凭据、项目路径、TLS 配置、EdgeKey 或访问策略。
 
-### 宿主支持现状
+### 在 DBX 中启用
 
-DBX 侧这条链路是分层的：sidecar 协议（`mcp/tools` / `mcp/call`）已定义，`LocalBackend`（`crates/dbx-mcp/src/backend.rs`）已实现发现与调用，桌面桥提供 `POST /call-plugin-tool`，但 **MCP Server 的 `tools/list` 尚未并入插件工具**（`crates/dbx-mcp/src/server.rs` 里目前没有任何插件相关代码）。
+本版本要求 DBX `>=0.6.79`，以覆盖内置 AI 与外部 `dbx` MCP 的插件只读工具契约。
 
-因此这些工具要等上游把最后一环接通后，才会出现在 AI 客户端的工具列表里。插件侧的实现是前向兼容的——上游一旦支持，本插件无需再次改动。
+- **内置 AI**：在 DBX「插件中心 → 已安装 → 内置 AI 工具」中显式开启。只有已打开并附加到当前 AI 会话的 Portainer 连接才会提供工具；需要多连接时由 DBX 提供 `dbx_connection` 选择器。
+- **外部 MCP**：Manifest 已声明 `external_tools: true`，工具会按 `dbx_<前缀>__<工具名>` 出现在外部 `dbx` MCP 服务器；需在 DBX 全局 MCP 设置中允许对应工具与连接。插件仍声明 `connectionId`，由宿主剥离并注入绑定值。
+- **分组与授权**：7 个 toolsets 供 DBX MCP 设置界面分组、启停和配置访问级别；`manifest.json` 为每个工具声明 `access: "read"`。最终可见性与授权以 DBX 宿主设置为准。
 
 ### 复用这套接入（给其他插件）
 
@@ -218,7 +243,7 @@ case "mcp/call":
     return mcp.CallAndWrap(p.tools, toStr(values["tool"]), values), nil
 ```
 
-`mcp` 包提供的辅助函数：`ObjectSchema` / `Prop` / `PropWithDefault` / `PropEnum` 构造 JSON Schema；`RequireString` / `RequireInt` / `StringArg` / `IntArg` / `BoolArg` / `Clamp` 读取参数；`JSONResult` / `TextResult` / `ErrorResult` 封装结果。
+`mcp` 包提供：`ObjectSchema` / `Prop` / `PropWithDefault` / `PropInteger` / `PropStringRange` / `PropEnumWithDefault` 构造 JSON Schema；`StringValue` / `OptionalString` / `IntValue` / `OptionalInt` / `BoundedInt` / `BoolValue` / `OptionalBool` / `EnumArg` / `RequireString` / `RequireInt` 严格解析参数；`ReadOnlyTool` / `ReadOnlyAnnotations` / `ConnectionID` 处理 annotations 与连接绑定；`JSONResult` / `TextResult` / `ErrorResult` 封装 MCP 结果。
 ## 已知限制
 
 - 只读：不含控制台（exec）与附加（attach）

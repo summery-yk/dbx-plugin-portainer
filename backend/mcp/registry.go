@@ -38,6 +38,9 @@ type Tool struct {
 	// Schema is a JSON Schema object describing the arguments. Nil becomes an
 	// empty object schema.
 	Schema map[string]any
+	// Annotations are optional MCP tool hints. Read-only tools should use
+	// ReadOnlyAnnotations so DBX can avoid unnecessary approval prompts.
+	Annotations map[string]any
 	// Handler runs the call.
 	Handler Handler
 }
@@ -84,13 +87,28 @@ func (registry *Registry) List() map[string]any {
 		if schema == nil {
 			schema = ObjectSchema(nil, nil)
 		}
-		tools = append(tools, map[string]any{
+		entry := map[string]any{
 			"name":        tool.Name,
 			"description": tool.Description,
 			"inputSchema": schema,
-		})
+		}
+		if len(tool.Annotations) > 0 {
+			entry["annotations"] = cloneMap(tool.Annotations)
+		}
+		tools = append(tools, entry)
 	}
 	return map[string]any{"tools": tools}
+}
+
+func cloneMap(source map[string]any) map[string]any {
+	if source == nil {
+		return nil
+	}
+	cloned := make(map[string]any, len(source))
+	for key, value := range source {
+		cloned[key] = value
+	}
+	return cloned
 }
 
 // Call renders the `mcp/call` response for one tool invocation. Unknown tools

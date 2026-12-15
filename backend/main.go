@@ -28,17 +28,22 @@ import (
 
 const (
 	pluginID        = "io.github.summery-yk.portainer"
-	pluginVersion   = "0.2.3"
+	pluginVersion   = "0.3.0"
 	requestTimeout  = 25 * time.Second
 	maxResponseBody = 8 << 20
 	maxLogBytes     = 512 << 10
 	defaultLogTail  = 200
 	maxLogTail      = 5000
 
-	// Portainer endpoint Type 5 is a Kubernetes environment. Docker and other
-	// environment types keep using the existing /docker/... API gateway.
-	endpointTypeKubernetes = 5
-	k8sContainerIDPrefix   = "k8s:"
+	endpointTypeDocker          = 1
+	endpointTypeAgentDocker     = 2
+	endpointTypeAzure           = 3
+	endpointTypeEdgeDocker      = 4
+	endpointTypeKubernetes      = 5
+	endpointTypeAgentKubernetes = 6
+	endpointTypeEdgeKubernetes  = 7
+	k8sContainerIDPrefix        = "k8s:"
+	mcpFetchLogBytes            = 4 << 20
 )
 
 // session holds the runtime state of one Portainer connection.
@@ -197,8 +202,8 @@ func (p *plugin) handleEndpoints(values map[string]any) (any, *dbxpluginsdk.Plug
 			"name":      toStr(endpoint["Name"]),
 			"type":      toInt(endpoint["Type"]),
 			"status":    toInt(endpoint["Status"]),
-			"url":       toStr(endpoint["URL"]),
-			"publicUrl": toStr(endpoint["PublicURL"]),
+			"url":       sanitizeEndpointURL(toStr(endpoint["URL"])),
+			"publicUrl": sanitizeEndpointURL(toStr(endpoint["PublicURL"])),
 			"host":      endpointHost(endpoint),
 		})
 	}
@@ -214,11 +219,11 @@ func (p *plugin) handleContainers(values map[string]any) (any, *dbxpluginsdk.Plu
 	if endpointID == 0 {
 		return nil, dbxpluginsdk.NewError(-32602, "Missing endpointId")
 	}
-	containers, pluginError := listContainers(target, endpointID, values)
+	containers, endpoint, pluginError := listContainers(target, endpointID, values)
 	if pluginError != nil {
 		return nil, pluginError
 	}
-	containers = applyNamespaceFilter(target, endpointID, containers, values)
+	containers = applyNamespaceFilter(containers, values, endpoint.Platform == "kubernetes")
 	return map[string]any{"items": containerItems(containers)}, nil
 }
 
@@ -232,10 +237,17 @@ func (p *plugin) handleInspect(values map[string]any) (any, *dbxpluginsdk.Plugin
 	if endpointID == 0 || containerID == "" {
 		return nil, dbxpluginsdk.NewError(-32602, "Missing endpointId or containerId")
 	}
-	if isKubernetesEndpoint(target, endpointID) {
+	_, endpoint, pluginError := endpointDetails(target, endpointID, false)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	if endpoint.Platform == "kubernetes" {
 		return p.handleKubernetesInspect(target, endpointID, containerID)
 	}
-	path := fmt.Sprintf("/api/endpoints/%d/docker/containers/%s/json", endpointID, url.PathEscape(containerID))
+	path, pluginError := dockerProxyPathForType(endpointID, endpoint.Type, fmt.Sprintf("containers/%s/json", url.PathEscape(containerID)))
+	if pluginError != nil {
+		return nil, pluginError
+	}
 	body, pluginError := target.get(path, nil)
 	if pluginError != nil {
 		return nil, pluginError
@@ -270,47 +282,7 @@ func (p *plugin) handleInspect(values map[string]any) (any, *dbxpluginsdk.Plugin
 }
 
 func (p *plugin) handleLogs(values map[string]any) (any, *dbxpluginsdk.PluginError) {
-	target, pluginError := p.pickSession(values)
-	if pluginError != nil {
-		return nil, pluginError
-	}
-	endpointID := toInt(values["endpointId"])
-	containerID := toStr(values["containerId"])
-	if endpointID == 0 || containerID == "" {
-		return nil, dbxpluginsdk.NewError(-32602, "Missing endpointId or containerId")
-	}
-	tail := toInt(values["tail"])
-	if tail <= 0 {
-		tail = defaultLogTail
-	}
-	if tail > maxLogTail {
-		tail = maxLogTail
-	}
-	if isKubernetesEndpoint(target, endpointID) {
-		return p.handleKubernetesLogs(target, endpointID, containerID, tail, values)
-	}
-	query := url.Values{}
-	query.Set("stdout", "1")
-	query.Set("stderr", "1")
-	query.Set("tail", strconv.Itoa(tail))
-	if toBool(values["timestamps"]) {
-		query.Set("timestamps", "1")
-	}
-	if since := resolveSince(values); since != "" {
-		query.Set("since", since)
-	}
-	path := fmt.Sprintf("/api/endpoints/%d/docker/containers/%s/logs", endpointID, url.PathEscape(containerID))
-	body, pluginError := target.get(path, query)
-	if pluginError != nil {
-		return nil, pluginError
-	}
-	text := decodeDockerLogs(body)
-	truncated := false
-	if len(text) > maxLogBytes {
-		text = text[len(text)-maxLogBytes:]
-		truncated = true
-	}
-	return map[string]any{"text": text, "bytes": len(body), "truncated": truncated}, nil
+	return p.fetchContainerLogText(values, maxLogBytes)
 }
 
 func (p *plugin) handleDatabases(values map[string]any) (any, *dbxpluginsdk.PluginError) {
@@ -326,12 +298,12 @@ func (p *plugin) handleDatabases(values map[string]any) (any, *dbxpluginsdk.Plug
 	if host == "" {
 		host = p.lookupEndpointHost(target, endpointID)
 	}
-	containers, pluginError := listContainers(target, endpointID, map[string]any{"all": true})
+	containers, endpoint, pluginError := listContainers(target, endpointID, map[string]any{"all": true})
 	if pluginError != nil {
 		return nil, pluginError
 	}
-	containers = applyNamespaceFilter(target, endpointID, containers, values)
-	kubernetes := isKubernetesEndpoint(target, endpointID)
+	kubernetes := endpoint.Platform == "kubernetes"
+	containers = applyNamespaceFilter(containers, values, kubernetes)
 	items := []map[string]any{}
 	for _, container := range containers {
 		rule, matched := matchEngine(container.Image, container.Names)
@@ -448,11 +420,11 @@ func (p *plugin) handleStacks(values map[string]any) (any, *dbxpluginsdk.PluginE
 	if endpointID == 0 {
 		return nil, dbxpluginsdk.NewError(-32602, "Missing endpointId")
 	}
-	containers, pluginError := listContainers(target, endpointID, map[string]any{"all": true})
+	containers, endpoint, pluginError := listContainers(target, endpointID, map[string]any{"all": true})
 	if pluginError != nil {
 		return nil, pluginError
 	}
-	containers = applyNamespaceFilter(target, endpointID, containers, values)
+	containers = applyNamespaceFilter(containers, values, endpoint.Platform == "kubernetes")
 	groups := map[string]*stackSummary{}
 	for _, container := range containers {
 		name := container.stackName()
@@ -516,7 +488,11 @@ func (p *plugin) handleNamespaces(values map[string]any) (any, *dbxpluginsdk.Plu
 	}
 	payload, _ := result.(map[string]any)
 	kind := "stacks"
-	if isKubernetesEndpoint(target, endpointID) {
+	_, endpoint, pluginError := endpointDetails(target, endpointID, false)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	if endpoint.Platform == "kubernetes" {
 		kind = "namespaces"
 	}
 	return map[string]any{"kind": kind, "items": payload["items"]}, nil
@@ -533,7 +509,7 @@ func (p *plugin) handleStackContainers(values map[string]any) (any, *dbxpluginsd
 	if endpointID == 0 || stack == "" {
 		return nil, dbxpluginsdk.NewError(-32602, "Missing endpointId or stack")
 	}
-	containers, pluginError := listContainers(target, endpointID, map[string]any{"all": true})
+	containers, _, pluginError := listContainers(target, endpointID, map[string]any{"all": true})
 	if pluginError != nil {
 		return nil, pluginError
 	}
@@ -566,12 +542,19 @@ func (p *plugin) handleStats(values map[string]any) (any, *dbxpluginsdk.PluginEr
 	if endpointID == 0 || containerID == "" {
 		return nil, dbxpluginsdk.NewError(-32602, "Missing endpointId or containerId")
 	}
-	if isKubernetesEndpoint(target, endpointID) {
+	_, endpoint, pluginError := endpointDetails(target, endpointID, false)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	if endpoint.Platform == "kubernetes" {
 		return p.handleKubernetesStats(target, endpointID, containerID)
 	}
 	query := url.Values{}
 	query.Set("stream", "false")
-	path := fmt.Sprintf("/api/endpoints/%d/docker/containers/%s/stats", endpointID, url.PathEscape(containerID))
+	path, pluginError := dockerProxyPathForType(endpointID, endpoint.Type, fmt.Sprintf("containers/%s/stats", url.PathEscape(containerID)))
+	if pluginError != nil {
+		return nil, pluginError
+	}
 	body, pluginError := target.get(path, query)
 	if pluginError != nil {
 		return nil, pluginError
@@ -731,15 +714,204 @@ func (s *session) get(path string, query url.Values) ([]byte, *dbxpluginsdk.Plug
 	return body, nil
 }
 
-// buildSession reads the connection form values. Portainer stores its URL
-// across the standard host/port bindings plus two config fields, and the DBX
-// host may nest them differently, so every known location is inspected.
+// structuredSessionInput extracts the documented DBX lifecycle fields. The
+// runtime endpoint wins over the saved connection endpoint because DBX may
+// rewrite it through an SSH tunnel or proxy. Protocol, TLS and secret values
+// remain on the saved connection object.
+func structuredSessionInput(values map[string]any) (host string, port int, token, protocol string, verifyTLS *bool, recognized bool, err *dbxpluginsdk.PluginError) {
+	if values == nil {
+		return "", 0, "", "", nil, false, nil
+	}
+	rawConnection, hasConnection := values["connection"]
+	rawRuntime, hasRuntime := values["runtime"]
+	if !hasConnection && !hasRuntime {
+		return "", 0, "", "", nil, false, nil
+	}
+
+	var connection map[string]any
+	if hasConnection && rawConnection != nil {
+		var ok bool
+		connection, ok = rawConnection.(map[string]any)
+		if !ok {
+			return "", 0, "", "", nil, true, dbxpluginsdk.NewError(-32602, "lifecycle.connection must be an object")
+		}
+	}
+	if !hasRuntime {
+		_, hasSecrets := connection["connection_secrets"]
+		_, hasExternalConfig := connection["external_config"]
+		_, hasDBType := connection["db_type"]
+		if !hasSecrets && !hasExternalConfig && !hasDBType {
+			// Preserve older hosts that sent a plain nested connection form
+			// without the structured lifecycle envelope.
+			return "", 0, "", "", nil, false, nil
+		}
+	}
+	recognized = true
+	var runtime map[string]any
+	if hasRuntime && rawRuntime != nil {
+		var ok bool
+		runtime, ok = rawRuntime.(map[string]any)
+		if !ok {
+			return "", 0, "", "", nil, true, dbxpluginsdk.NewError(-32602, "lifecycle.runtime must be an object")
+		}
+	}
+
+	host, err = lifecycleString(runtime, "host")
+	if err != nil {
+		return "", 0, "", "", nil, true, err
+	}
+	if host == "" {
+		host, err = lifecycleString(connection, "host")
+		if err != nil {
+			return "", 0, "", "", nil, true, err
+		}
+	}
+	port, err = lifecycleInt(runtime, "port")
+	if err != nil {
+		return "", 0, "", "", nil, true, err
+	}
+	if port == 0 {
+		port, err = lifecycleInt(connection, "port")
+		if err != nil {
+			return "", 0, "", "", nil, true, err
+		}
+	}
+
+	if connection != nil {
+		secrets, exists := connection["connection_secrets"]
+		if exists && secrets != nil {
+			secretObject, ok := secrets.(map[string]any)
+			if !ok {
+				return "", 0, "", "", nil, true, dbxpluginsdk.NewError(-32602, "lifecycle.connection.connection_secrets must be an object")
+			}
+			token, err = lifecycleString(secretObject, "api_token")
+			if err != nil {
+				return "", 0, "", "", nil, true, err
+			}
+		}
+		if token == "" {
+			token, err = lifecycleString(connection, "password")
+			if err != nil {
+				return "", 0, "", "", nil, true, err
+			}
+		}
+
+		config, exists := connection["external_config"]
+		if exists && config != nil {
+			configObject, ok := config.(map[string]any)
+			if !ok {
+				return "", 0, "", "", nil, true, dbxpluginsdk.NewError(-32602, "lifecycle.connection.external_config must be an object")
+			}
+			protocol, err = lifecycleString(configObject, "protocol")
+			if err != nil {
+				return "", 0, "", "", nil, true, err
+			}
+			verify, present, boolErr := lifecycleOptionalBool(configObject, "tls_verify")
+			if boolErr != nil {
+				return "", 0, "", "", nil, true, boolErr
+			}
+			if !present {
+				verify, present, boolErr = lifecycleOptionalBool(configObject, "tlsVerify")
+				if boolErr != nil {
+					return "", 0, "", "", nil, true, boolErr
+				}
+			}
+			if present {
+				verifyTLS = &verify
+			}
+		}
+		if protocol == "" {
+			ssl, present, boolErr := lifecycleOptionalBool(connection, "ssl")
+			if boolErr != nil {
+				return "", 0, "", "", nil, true, boolErr
+			}
+			if present && ssl {
+				protocol = "https"
+			}
+		}
+	}
+	return host, port, token, protocol, verifyTLS, true, nil
+}
+
+func lifecycleString(object map[string]any, key string) (string, *dbxpluginsdk.PluginError) {
+	if object == nil {
+		return "", nil
+	}
+	value, exists := object[key]
+	if !exists || value == nil {
+		return "", nil
+	}
+	text, ok := value.(string)
+	if !ok {
+		return "", dbxpluginsdk.NewError(-32602, "lifecycle."+key+" must be a string")
+	}
+	return strings.TrimSpace(text), nil
+}
+
+func lifecycleInt(object map[string]any, key string) (int, *dbxpluginsdk.PluginError) {
+	if object == nil {
+		return 0, nil
+	}
+	value, exists := object[key]
+	if !exists || value == nil {
+		return 0, nil
+	}
+	switch typed := value.(type) {
+	case float64:
+		if typed != float64(int(typed)) {
+			return 0, dbxpluginsdk.NewError(-32602, "lifecycle."+key+" must be an integer")
+		}
+		return int(typed), nil
+	case int:
+		return typed, nil
+	case json.Number:
+		parsed, parseErr := typed.Int64()
+		if parseErr != nil {
+			return 0, dbxpluginsdk.NewError(-32602, "lifecycle."+key+" must be an integer")
+		}
+		return int(parsed), nil
+	default:
+		return 0, dbxpluginsdk.NewError(-32602, "lifecycle."+key+" must be an integer")
+	}
+}
+
+func lifecycleOptionalBool(object map[string]any, key string) (bool, bool, *dbxpluginsdk.PluginError) {
+	if object == nil {
+		return false, false, nil
+	}
+	value, exists := object[key]
+	if !exists || value == nil {
+		return false, false, nil
+	}
+	switch typed := value.(type) {
+	case bool:
+		return typed, true, nil
+	case string:
+		parsed, parseErr := strconv.ParseBool(strings.TrimSpace(typed))
+		if parseErr == nil {
+			return parsed, true, nil
+		}
+	}
+	return false, false, dbxpluginsdk.NewError(-32602, "lifecycle."+key+" must be a boolean")
+}
+
+// buildSession reads either the current DBX lifecycle payload or the legacy
+// flat connection form values. Portainer stores its URL across the standard
+// host/port bindings plus config fields, so the legacy path still inspects
+// every known nested location.
 func buildSession(values map[string]any) (*session, *dbxpluginsdk.PluginError) {
-	objects := collectObjects(values)
-	host := lookupString(objects, "host", "hostname", "hostName", "endpoint", "server", "address", "baseUrl", "baseURL", "url")
-	token := lookupString(objects, "apiToken", "api_token", "accessToken", "access_token", "token", "secret", "password")
-	protocol := strings.ToLower(lookupString(objects, "protocol", "scheme"))
-	port := lookupInt(objects, "port")
+	host, port, token, protocol, verifyOverride, structured, inputErr := structuredSessionInput(values)
+	if inputErr != nil {
+		return nil, inputErr
+	}
+	if !structured {
+		objects := collectObjects(values)
+		host = lookupString(objects, "host", "hostname", "hostName", "endpoint", "server", "address", "baseUrl", "baseURL", "url")
+		token = lookupString(objects, "apiToken", "api_token", "accessToken", "access_token", "token", "secret", "password")
+		protocol = lookupString(objects, "protocol", "scheme")
+		port = lookupInt(objects, "port")
+	}
+	protocol = strings.ToLower(protocol)
 
 	if host == "" {
 		return nil, dbxpluginsdk.NewError(-32602, "A Portainer host is required")
@@ -782,10 +954,18 @@ func buildSession(values map[string]any) (*session, *dbxpluginsdk.PluginError) {
 			port = 9443
 		}
 	}
+	if port < 1 || port > 65535 {
+		return nil, dbxpluginsdk.NewError(-32602, "Portainer port must be between 1 and 65535")
+	}
 
 	verifyTLS := true
-	if value, ok := lookupBool(objects, "tlsVerify", "tls_verify", "verifyTls", "verifyTLS", "verifyCertificate"); ok {
-		verifyTLS = value
+	if verifyOverride != nil {
+		verifyTLS = *verifyOverride
+	} else if !structured {
+		objects := collectObjects(values)
+		if value, ok := lookupBool(objects, "tlsVerify", "tls_verify", "verifyTls", "verifyTLS", "verifyCertificate"); ok {
+			verifyTLS = value
+		}
 	}
 
 	transport := &http.Transport{
@@ -942,32 +1122,54 @@ func decodeContainers(body []byte) ([]dockerContainer, *dbxpluginsdk.PluginError
 }
 
 // listContainers selects the Portainer API family for an environment. Docker
-// environments keep using the original gateway; Kubernetes environments are
+// environments keep using the Docker gateway; Kubernetes environments are
 // translated into the same dockerContainer shape consumed by the UI and MCP.
-func listContainers(target *session, endpointID int, values map[string]any) ([]dockerContainer, *dbxpluginsdk.PluginError) {
-	if isKubernetesEndpoint(target, endpointID) {
-		body, pluginError := target.get(kubernetesPodsPath(endpointID), nil)
-		if pluginError != nil {
-			return nil, pluginError
+// The resolved endpoint is returned so callers do not need a second metadata
+// request to interpret the result.
+func listContainers(target *session, endpointID int, values map[string]any) ([]dockerContainer, endpointInfo, *dbxpluginsdk.PluginError) {
+	_, endpoint, pluginError := endpointDetails(target, endpointID, false)
+	if pluginError != nil {
+		return nil, endpointInfo{}, pluginError
+	}
+	if endpoint.Platform == "kubernetes" {
+		path, pathError := kubernetesProxyPathForType(endpointID, endpoint.Type, "/api/v1/pods")
+		if pathError != nil {
+			return nil, endpointInfo{}, pathError
 		}
-		return decodeKubernetesPods(body)
+		body, requestError := target.get(path, nil)
+		if requestError != nil {
+			return nil, endpointInfo{}, requestError
+		}
+		containers, decodeError := decodeKubernetesPods(body)
+		if decodeError != nil {
+			return nil, endpointInfo{}, decodeError
+		}
+		return containers, endpoint, nil
+	}
+	path, pathError := dockerProxyPathForType(endpointID, endpoint.Type, "containers/json")
+	if pathError != nil {
+		return nil, endpointInfo{}, pathError
 	}
 	query := url.Values{}
 	if toBool(values["all"]) {
 		query.Set("all", "1")
 	}
-	body, pluginError := target.get(containerListPath(endpointID), query)
-	if pluginError != nil {
-		return nil, pluginError
+	body, requestError := target.get(path, query)
+	if requestError != nil {
+		return nil, endpointInfo{}, requestError
 	}
-	return decodeContainers(body)
+	containers, decodeError := decodeContainers(body)
+	if decodeError != nil {
+		return nil, endpointInfo{}, decodeError
+	}
+	return containers, endpoint, nil
 }
 
 // applyNamespaceFilter filters Kubernetes pod containers by namespace. Docker
 // environments ignore this parameter so the existing API stays unchanged.
-func applyNamespaceFilter(target *session, endpointID int, containers []dockerContainer, values map[string]any) []dockerContainer {
+func applyNamespaceFilter(containers []dockerContainer, values map[string]any, kubernetes bool) []dockerContainer {
 	namespace := strings.TrimSpace(toStr(values["namespace"]))
-	if namespace == "" || !isKubernetesEndpoint(target, endpointID) {
+	if namespace == "" || !kubernetes {
 		return containers
 	}
 	filtered := make([]dockerContainer, 0, len(containers))
@@ -977,29 +1179,6 @@ func applyNamespaceFilter(target *session, endpointID int, containers []dockerCo
 		}
 	}
 	return filtered
-}
-
-// endpointType reads the Portainer endpoint type. A failure falls back to the
-// Docker path so older or restricted Portainer instances keep working.
-func endpointType(target *session, endpointID int) int {
-	body, pluginError := target.get("/api/endpoints", nil)
-	if pluginError != nil {
-		return 0
-	}
-	var endpoints []map[string]any
-	if err := json.Unmarshal(body, &endpoints); err != nil {
-		return 0
-	}
-	for _, endpoint := range endpoints {
-		if toInt(endpoint["Id"]) == endpointID {
-			return toInt(endpoint["Type"])
-		}
-	}
-	return 0
-}
-
-func isKubernetesEndpoint(target *session, endpointID int) bool {
-	return endpointType(target, endpointID) == endpointTypeKubernetes
 }
 
 /* ------------------------------------------------------- Kubernetes support */
@@ -1116,22 +1295,19 @@ type kubernetesMetricContainer struct {
 	Usage map[string]string `json:"usage"`
 }
 
-func kubernetesPodsPath(endpointID int) string {
-	return fmt.Sprintf("/api/endpoints/%d/kubernetes/api/v1/pods", endpointID)
+func kubernetesPodPath(target *session, endpointID int, namespace, pod string) (string, *dbxpluginsdk.PluginError) {
+	suffix := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s", url.PathEscape(namespace), url.PathEscape(pod))
+	return kubernetesProxyPath(target, endpointID, suffix)
 }
 
-func kubernetesPodPath(endpointID int, namespace, pod string) string {
-	return fmt.Sprintf("/api/endpoints/%d/kubernetes/api/v1/namespaces/%s/pods/%s",
-		endpointID, url.PathEscape(namespace), url.PathEscape(pod))
+func kubernetesPodLogPath(target *session, endpointID int, namespace, pod string) (string, *dbxpluginsdk.PluginError) {
+	suffix := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/log", url.PathEscape(namespace), url.PathEscape(pod))
+	return kubernetesProxyPath(target, endpointID, suffix)
 }
 
-func kubernetesPodLogPath(endpointID int, namespace, pod string) string {
-	return kubernetesPodPath(endpointID, namespace, pod) + "/log"
-}
-
-func kubernetesPodMetricsPath(endpointID int, namespace, pod string) string {
-	return fmt.Sprintf("/api/endpoints/%d/kubernetes/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods/%s",
-		endpointID, url.PathEscape(namespace), url.PathEscape(pod))
+func kubernetesPodMetricsPath(target *session, endpointID int, namespace, pod string) (string, *dbxpluginsdk.PluginError) {
+	suffix := fmt.Sprintf("/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods/%s", url.PathEscape(namespace), url.PathEscape(pod))
+	return kubernetesProxyPath(target, endpointID, suffix)
 }
 
 func decodeKubernetesPods(body []byte) ([]dockerContainer, *dbxpluginsdk.PluginError) {
@@ -1366,7 +1542,11 @@ func (p *plugin) handleKubernetesInspect(target *session, endpointID int, contai
 	if !ok {
 		return nil, dbxpluginsdk.NewError(-32602, "Container id is not a Kubernetes pod container")
 	}
-	body, pluginError := target.get(kubernetesPodPath(endpointID, namespace, podName), nil)
+	path, pluginError := kubernetesPodPath(target, endpointID, namespace, podName)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	body, pluginError := target.get(path, nil)
 	if pluginError != nil {
 		return nil, pluginError
 	}
@@ -1472,63 +1652,16 @@ func kubernetesInspectNetworks(pod kubernetesPod) []map[string]any {
 	return items
 }
 
-func (p *plugin) handleKubernetesLogs(target *session, endpointID int, containerID string, tail int, values map[string]any) (any, *dbxpluginsdk.PluginError) {
-	namespace, podName, containerName, ok := decodeK8sContainerID(containerID)
-	if !ok {
-		return nil, dbxpluginsdk.NewError(-32602, "Container id is not a Kubernetes pod container")
-	}
-	query := url.Values{}
-	query.Set("container", containerName)
-	query.Set("tailLines", strconv.Itoa(tail))
-	if toBool(values["previous"]) {
-		query.Set("previous", "true")
-	}
-	if toBool(values["timestamps"]) {
-		query.Set("timestamps", "true")
-	}
-	if since := toStr(values["since"]); since != "" {
-		if seconds, err := strconv.ParseInt(since, 10, 64); err == nil && seconds > 0 {
-			query.Set("sinceSeconds", strconv.FormatInt(seconds, 10))
-		} else {
-			query.Set("sinceTime", since)
-		}
-	} else {
-		switch strings.ToLower(toStr(values["range"])) {
-		case "1h":
-			query.Set("sinceSeconds", "3600")
-		case "24h":
-			query.Set("sinceSeconds", "86400")
-		case "7d":
-			query.Set("sinceSeconds", "604800")
-		}
-	}
-	body, pluginError := target.get(kubernetesPodLogPath(endpointID, namespace, podName), query)
-	if pluginError != nil {
-		if toBool(values["previous"]) && strings.Contains(pluginError.Message, "HTTP 400") {
-			return map[string]any{
-				"text":      "Previous container logs are not available for this container.",
-				"bytes":     0,
-				"truncated": false,
-				"notice":    true,
-			}, nil
-		}
-		return nil, pluginError
-	}
-	text := string(body)
-	truncated := false
-	if len(text) > maxLogBytes {
-		text = text[len(text)-maxLogBytes:]
-		truncated = true
-	}
-	return map[string]any{"text": text, "bytes": len(body), "truncated": truncated}, nil
-}
-
 func (p *plugin) handleKubernetesStats(target *session, endpointID int, containerID string) (any, *dbxpluginsdk.PluginError) {
 	namespace, podName, containerName, ok := decodeK8sContainerID(containerID)
 	if !ok {
 		return nil, dbxpluginsdk.NewError(-32602, "Container id is not a Kubernetes pod container")
 	}
-	podBody, pluginError := target.get(kubernetesPodPath(endpointID, namespace, podName), nil)
+	podPath, pluginError := kubernetesPodPath(target, endpointID, namespace, podName)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	podBody, pluginError := target.get(podPath, nil)
 	if pluginError != nil {
 		return nil, pluginError
 	}
@@ -1540,7 +1673,11 @@ func (p *plugin) handleKubernetesStats(target *session, endpointID int, containe
 	if !found {
 		return nil, dbxpluginsdk.NewError(-32000, "Container no longer exists in pod "+podName)
 	}
-	metricsBody, pluginError := target.get(kubernetesPodMetricsPath(endpointID, namespace, podName), nil)
+	metricsPath, pluginError := kubernetesPodMetricsPath(target, endpointID, namespace, podName)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	metricsBody, pluginError := target.get(metricsPath, nil)
 	if pluginError != nil {
 		return nil, dbxpluginsdk.NewError(-32000, "Kubernetes metrics API is unavailable on this Portainer endpoint; install metrics-server or use a Docker environment for stats: "+pluginError.Message)
 	}
@@ -1800,10 +1937,10 @@ func inspectNetworks(detail map[string]any) []map[string]any {
 }
 
 func endpointHost(endpoint map[string]any) string {
-	if publicURL := strings.TrimSpace(toStr(endpoint["PublicURL"])); publicURL != "" {
+	if publicURL := sanitizeEndpointURL(toStr(endpoint["PublicURL"])); publicURL != "" {
 		return stripScheme(publicURL)
 	}
-	raw := strings.TrimSpace(toStr(endpoint["URL"]))
+	raw := sanitizeEndpointURL(toStr(endpoint["URL"]))
 	if raw == "" {
 		return ""
 	}
@@ -1832,10 +1969,6 @@ func connectionIDFrom(values map[string]any) string {
 		return toStr(connection["id"])
 	}
 	return ""
-}
-
-func containerListPath(endpointID int) string {
-	return fmt.Sprintf("/api/endpoints/%d/docker/containers/json", endpointID)
 }
 
 func decodeParams(params json.RawMessage) map[string]any {

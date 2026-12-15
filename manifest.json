@@ -3,12 +3,12 @@
   "manifest_version": 1,
   "id": "io.github.summery-yk.portainer",
   "name": "Portainer",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "publisher": "summery-yk",
-  "description": "Browse Docker and Kubernetes Portainer environments, database containers and container logs from DBX.",
+  "description": "Browse Docker and Kubernetes Portainer environments, database containers and logs from DBX, with configurable read-only MCP tools.",
   "icon": "assets/plugin.svg",
   "engines": {
-    "dbx": ">=0.5.68",
+    "dbx": ">=0.6.79",
     "host_api": "1"
   },
   "permissions": ["host.workbench"],
@@ -92,6 +92,75 @@
       "icon": "assets/plugin.svg"
     },
     {
+      "type": "mcp",
+      "id": "io.github.summery-yk.portainer.mcp",
+      "description": "Read-only Portainer environment, stack, container, log, engine and Kubernetes tools.",
+      "ai_tools": true,
+      "external_tools": true,
+      "toolsets": [
+        {
+          "id": "environment",
+          "title": "Environments",
+          "description": "Portainer server identity, environments and environment overviews."
+        },
+        {
+          "id": "stacks",
+          "title": "Stacks",
+          "description": "Container groups and Portainer-managed stacks, with safe metadata only."
+        },
+        {
+          "id": "containers",
+          "title": "Containers",
+          "description": "List, search and inspect Docker containers and Kubernetes pod containers."
+        },
+        {
+          "id": "logs",
+          "title": "Logs and stats",
+          "description": "Filtered container logs and one-shot container resource usage."
+        },
+        {
+          "id": "databases",
+          "title": "Databases",
+          "description": "Find database containers and derive safe DBX connection suggestions."
+        },
+        {
+          "id": "engine_resources",
+          "title": "Docker resources",
+          "description": "Docker engine information, images, volumes and networks."
+        },
+        {
+          "id": "kubernetes",
+          "title": "Kubernetes",
+          "description": "Namespaces, nodes, services, deployments and metrics for Kubernetes environments."
+        }
+      ],
+      "tools": {
+        "portainer_system_info": { "toolset": "environment", "access": "read" },
+        "portainer_list_environments": { "toolset": "environment", "access": "read" },
+        "portainer_inspect_environment": { "toolset": "environment", "access": "read" },
+        "portainer_overview": { "toolset": "environment", "access": "read" },
+        "portainer_list_stacks": { "toolset": "stacks", "access": "read" },
+        "portainer_list_portainer_stacks": { "toolset": "stacks", "access": "read" },
+        "portainer_inspect_portainer_stack": { "toolset": "stacks", "access": "read" },
+        "portainer_list_containers": { "toolset": "containers", "access": "read" },
+        "portainer_find_containers": { "toolset": "containers", "access": "read" },
+        "portainer_inspect_container": { "toolset": "containers", "access": "read" },
+        "portainer_container_logs": { "toolset": "logs", "access": "read" },
+        "portainer_container_stats": { "toolset": "logs", "access": "read" },
+        "portainer_find_databases": { "toolset": "databases", "access": "read" },
+        "portainer_docker_info": { "toolset": "engine_resources", "access": "read" },
+        "portainer_list_images": { "toolset": "engine_resources", "access": "read" },
+        "portainer_list_volumes": { "toolset": "engine_resources", "access": "read" },
+        "portainer_list_networks": { "toolset": "engine_resources", "access": "read" },
+        "portainer_list_kubernetes_namespaces": { "toolset": "kubernetes", "access": "read" },
+        "portainer_list_kubernetes_nodes": { "toolset": "kubernetes", "access": "read" },
+        "portainer_list_kubernetes_services": { "toolset": "kubernetes", "access": "read" },
+        "portainer_list_kubernetes_deployments": { "toolset": "kubernetes", "access": "read" },
+        "portainer_list_kubernetes_node_metrics": { "toolset": "kubernetes", "access": "read" },
+        "portainer_list_kubernetes_pod_metrics": { "toolset": "kubernetes", "access": "read" }
+      }
+    },
+    {
       "type": "context-menu",
       "id": "io.github.summery-yk.portainer.open-workbench",
       "label": "Open Portainer workbench",
@@ -102,7 +171,7 @@
   "localizations": {
     "zh-CN": {
       "name": "Portainer",
-      "description": "在 DBX 中浏览 Portainer 的 Docker 与 Kubernetes 环境、数据库容器，并查看容器日志。",
+      "description": "在 DBX 中浏览 Portainer 的 Docker 与 Kubernetes 环境、数据库容器与日志，并提供可配置的只读 MCP 工具。",
       "contributions": {
         "io.github.summery-yk.portainer.connection": {
           "label": "Portainer",
@@ -119,6 +188,10 @@
         "io.github.summery-yk.portainer.workbench": {
           "label": "Portainer 工作台",
           "description": "浏览环境、容器、端口映射与日志。"
+        },
+        "io.github.summery-yk.portainer.mcp": {
+          "label": "Portainer MCP 工具",
+          "description": "以只读方式查询环境、堆栈、容器、日志、Docker 资源和 Kubernetes 资源。"
         },
         "io.github.summery-yk.portainer.open-workbench": {
           "label": "打开 Portainer 工作台"
