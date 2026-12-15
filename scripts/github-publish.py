@@ -2,8 +2,11 @@
 """Create a GitHub Release with all platform store assets for the DBX plugin.
 
 Requires a GitHub token in GITHUB_TOKEN (or the gitignored .dbx-dev/github-token.env).
-Classic token needs `repo` scope; fine-grained token needs Contents + Metadata
-(read/write). The token is never written to disk or to git config.
+For release-only uploads, classic tokens need `repo` scope and fine-grained
+tokens need Contents + Metadata (read/write). Pushing commits that modify
+`.github/workflows/*` additionally requires classic `workflow` scope or
+fine-grained Workflows (read/write). The token is never written to disk or to
+git config.
 
 Usage:
     GITHUB_TOKEN=ghp_xxx python scripts/github-publish.py --repo OWNER/REPO
@@ -19,6 +22,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -66,6 +70,28 @@ def run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
     if proc.stdout.strip():
         print(safe(proc.stdout.strip()[-2000:]))
     return proc
+
+
+def release_notes(version: str, targets: list[str]) -> str:
+    """Build GitHub Release notes from the matching CHANGELOG.md section."""
+    changelog = ROOT / "CHANGELOG.md"
+    text = changelog.read_text(encoding="utf-8")
+    match = re.search(
+        rf"^## {re.escape(version)}[ \t]*\n(.*?)(?=^## |\Z)",
+        text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    body = match.group(1).strip() if match else ""
+    if not body:
+        raise SystemExit(f"CHANGELOG.md has no release notes for version {version}")
+    platforms = ", ".join(f"`{target}`" for target in targets)
+    return (
+        f"{body}\n\n"
+        "## 平台与产物\n\n"
+        f"- 构建平台：{platforms}\n"
+        "- 每个平台提供未签名 `.dbxp` 与 `.artifact.json`；Release 同时附带 `release-candidates.json`。\n"
+        "- DBX Store 审核后由其仓库密钥集中签名。\n"
+    )
 
 
 def main() -> None:
@@ -136,14 +162,7 @@ def main() -> None:
     targets = [item["target"] for item in artifacts]
     print(f"Release targets ({len(targets)}): {', '.join(targets)}")
 
-    notes = (
-        f"Portainer {version} — unsigned review candidates for DBX Store.\n\n"
-        "Read-only workbench for Portainer environments, stacks, containers, logs and "
-        "resource stats, plus 9 read-only MCP tools.\n\n"
-        f"Platforms ({len(targets)}): {', '.join(targets)}. Each target ships an unsigned "
-        ".dbxp + .artifact.json. DBX Store syncs release-candidates.json, then signs "
-        "centrally after review. Built natively per target by .github/workflows/release.yml."
-    )
+    notes = release_notes(version, targets)
     releases = api("GET", f"/repos/{slug}/releases/tags/{tag}", token, allow_404=True)
     if releases.get("id"):
         release = releases

@@ -19,7 +19,7 @@ Outputs (written):
 
 The DBX CLI builds a native Go sidecar and rejects a --target that differs from
 the build host ("run this package command on the target platform"), so each
-target must be packaged on its own native runner. See .github/workflows/release.yml.
+target must be packaged on its own native runner. See .github/workflows/plugin-release.yml.
 Targets are discovered from dist/: a local single-platform build still works.
 """
 
@@ -200,7 +200,7 @@ Release 资产（{len(artifacts) + 2} 项）：
 |---|---|---|---|
 {asset_rows}
 
-多平台产物由 `.github/workflows/release.yml` 在各目标平台的**原生 runner** 上构建
+多平台产物由 `.github/workflows/plugin-release.yml` 在各目标平台的**原生 runner** 上构建
 （DBX CLI 拒绝 host 与 `--target` 不一致的带后端打包）。打 `v*` tag 或手动触发工作流即可。
 
 **商店不从 tag 源码打包**，同步器下载 Release 中的未签名 `.dbxp` 并按上表 SHA-256 与

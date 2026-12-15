@@ -7,7 +7,7 @@
   "source": "https://github.com/summery-yk/dbx-plugin-portainer",
   "homepage": "https://github.com/summery-yk/dbx-plugin-portainer",
   "license": "Apache-2.0",
-  "releaseNotes": "0.3.0 adds 23 read-only MCP tools across 7 toolsets, built-in AI and external dbx MCP support, strict lifecycle-bound connections, richer filtered logs, Docker engine resources, and Kubernetes resource and metrics queries. All queries remain GET-only with whitelisted sanitized responses.",
+  "releaseNotes": "0.3.0 adds 23 read-only MCP tools across 7 configurable toolsets, built-in AI and external dbx MCP support, strict lifecycle-bound connections, richer filtered logs, Docker engine resources, and Kubernetes resource and metrics queries. It also introduces native Windows x64, macOS x64/arm64, and Linux x64/arm64 builds published together. All queries remain GET-only with whitelisted sanitized responses.",
   "localizations": {
     "zh-CN": {
       "name": "Portainer",
