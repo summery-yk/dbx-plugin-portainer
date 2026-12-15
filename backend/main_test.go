@@ -167,6 +167,27 @@ func TestEndpointRoutingAndSanitization(t *testing.T) {
 	}
 }
 
+func TestPickSessionDoesNotCrossExplicitConnectionIDs(t *testing.T) {
+	onlySession := &session{baseURL: "http://connection-b.invalid"}
+	instance := &plugin{sessions: map[string]*session{"conn-b": onlySession}}
+
+	if target, pluginError := instance.pickSession(map[string]any{"connectionId": "conn-a"}); pluginError == nil || target != nil {
+		t.Fatalf("stale explicit connection id resolved to (%#v, %+v), want an error", target, pluginError)
+	}
+	if target, pluginError := instance.pickSession(nil); pluginError != nil || target != onlySession {
+		t.Fatalf("legacy request without connection id resolved to (%#v, %+v), want the sole session", target, pluginError)
+	}
+
+	secondSession := &session{baseURL: "http://connection-a.invalid"}
+	instance.sessions["conn-a"] = secondSession
+	if target, pluginError := instance.pickSession(map[string]any{"connectionId": "conn-a"}); pluginError != nil || target != secondSession {
+		t.Fatalf("explicit connection id resolved to (%#v, %+v), want its own session", target, pluginError)
+	}
+	if target, pluginError := instance.pickSession(nil); pluginError == nil || target != nil {
+		t.Fatalf("ambiguous legacy request resolved to (%#v, %+v), want an error", target, pluginError)
+	}
+}
+
 func TestLogFilteringContextAndUTF8Truncation(t *testing.T) {
 	logs := "INFO start\nERROR first\nINFO middle\nERROR second\nINFO end"
 	options := logQueryOptions{search: "error", ignoreCase: true, contextLines: 0, maxBytes: 4096}

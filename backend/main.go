@@ -655,7 +655,9 @@ func numberFrom(value any) float64 {
 
 // pickSession resolves the connection that a request refers to. When the
 // sandboxed UI cannot read the connection id from its context and exactly one
-// Portainer connection is active, that single session is used.
+// Portainer connection is active, that single session is used. An explicit
+// connection id is always strict: a stale or unknown id must never fall back
+// to a different active connection.
 func (p *plugin) pickSession(values map[string]any) (*session, *dbxpluginsdk.PluginError) {
 	connectionID := connectionIDFrom(values)
 	p.mutex.RLock()
@@ -664,14 +666,12 @@ func (p *plugin) pickSession(values map[string]any) (*session, *dbxpluginsdk.Plu
 		if target, ok := p.sessions[connectionID]; ok {
 			return target, nil
 		}
+		return nil, dbxpluginsdk.NewError(-32000, "Portainer connection is not established: "+connectionID)
 	}
 	if len(p.sessions) == 1 {
 		for _, target := range p.sessions {
 			return target, nil
 		}
-	}
-	if connectionID != "" {
-		return nil, dbxpluginsdk.NewError(-32000, "Portainer connection is not established: "+connectionID)
 	}
 	if len(p.sessions) == 0 {
 		return nil, dbxpluginsdk.NewError(-32000, "No active Portainer connection. Open this workbench from a Portainer connection.")
